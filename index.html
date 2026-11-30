@@ -109,6 +109,14 @@
   .balance-box .value.zero{color:var(--green);}
   .balance-box .sub{color:var(--muted); margin-top:6px; font-size:.95rem;}
 
+  .tab-selector{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;}
+  .tab-btn{
+    min-height:58px; border-radius:14px; border:2px solid var(--border);
+    background:var(--card); color:var(--text); font-weight:800; font-size:1rem; padding:10px 8px;
+  }
+  .tab-btn.active-geral{border-color:var(--accent); background:rgba(232,163,61,.16); color:var(--accent);}
+  .tab-btn.active-perfumaria{border-color:var(--perfumaria); background:rgba(217,70,239,.14); color:var(--perfumaria);}
+
   .actions{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:18px;}
   .btn{
     min-height:56px; border-radius:14px; border:1px solid var(--border);
@@ -264,8 +272,13 @@
     <div class="store-name" id="clientScreenName">Cliente</div>
   </div>
   <main>
+    <div class="tab-selector">
+      <button class="tab-btn" id="tabGeral">🛒 Mercado e Adega</button>
+      <button class="tab-btn" id="tabPerfumaria">💄 Perfumaria</button>
+    </div>
+
     <div class="balance-box">
-      <div class="label">Total devedor</div>
+      <div class="label" id="clientBalanceLabel">Total devedor</div>
       <div class="value" id="clientBalance">R$ 0,00</div>
       <div class="sub" id="clientMeta"></div>
       <div id="clientLimitWarn"></div>
@@ -276,6 +289,7 @@
       <button class="btn green" id="btnCloseAccount">✅ Fechar / Liquidar Conta</button>
       <button class="btn" id="btnWhats">💬 Enviar no WhatsApp</button>
       <button class="btn" id="btnPdf">📄 Gerar PDF da Conta</button>
+      <button class="btn danger" id="btnDeleteClient">🗑️ Excluir Cliente</button>
     </div>
 
     <div class="section-title">🧾 Extrato da conta</div>
@@ -596,25 +610,45 @@ function removeEntry(entryId) {
   dbSave();
 }
 
-/* Lançamentos em aberto (não arquivados) de um cliente, mais recentes primeiro */
-function getOpenEntries(clientId) {
+/* Exclui o cliente e TUDO dele: lançamentos (abertos e arquivados) e contas fechadas */
+function removeClient(clientId) {
+  DB.clients = DB.clients.filter(function (c) { return c.id !== clientId; });
+  DB.entries = DB.entries.filter(function (e) { return e.clientId !== clientId; });
+  DB.closures = DB.closures.filter(function (c) { return c.clientId !== clientId; });
+  dbSave();
+}
+
+/* Grupos de contas: 'geral' = Mercado + Adega; 'perfumaria' = Perfumaria (conta separada) */
+function groupOfSector(sector) {
+  return sector === "Perfumaria" ? "perfumaria" : "geral";
+}
+function groupLabel(g) {
+  return g === "perfumaria" ? "Perfumaria" : "Mercado e Adega";
+}
+
+/* Lançamentos em aberto (não arquivados) de um cliente, mais recentes primeiro.
+   Com `group`, filtra só os lançamentos daquele grupo de contas. */
+function getOpenEntries(clientId, group) {
   return DB.entries
-    .filter(function (e) { return e.clientId === clientId && !e.closedIn; })
+    .filter(function (e) {
+      return e.clientId === clientId && !e.closedIn && (!group || groupOfSector(e.sector) === group);
+    })
     .sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0); });
 }
 
-/* Saldo devedor = compras em aberto − pagamentos em aberto (centavos, nunca negativo) */
-function getBalance(clientId) {
+/* Saldo devedor = compras em aberto − pagamentos em aberto (centavos, nunca negativo).
+   Sem `group`, é o TOTAL (soma dos dois grupos). */
+function getBalance(clientId, group) {
   var total = 0;
-  getOpenEntries(clientId).forEach(function (e) {
+  getOpenEntries(clientId, group).forEach(function (e) {
     total += (e.type === "compra" ? e.amountCents : -e.amountCents);
   });
   return Math.max(0, total);
 }
 
 /* Data (ISO) do lançamento em aberto mais antigo; null se não houver */
-function getOldestOpenDate(clientId) {
-  var open = getOpenEntries(clientId);
+function getOldestOpenDate(clientId, group) {
+  var open = getOpenEntries(clientId, group);
   if (!open.length) return null;
   var oldest = open[0].date;
   open.forEach(function (e) { if (e.date < oldest) oldest = e.date; });
@@ -622,8 +656,8 @@ function getOldestOpenDate(clientId) {
 }
 
 /* Quantos dias a conta está aberta (0 = hoje) */
-function getDaysOpen(clientId) {
-  var oldest = getOldestOpenDate(clientId);
+function getDaysOpen(clientId, group) {
+  var oldest = getOldestOpenDate(clientId, group);
   if (!oldest) return 0;
   var start = new Date(oldest); start.setHours(0, 0, 0, 0);
   var today = new Date(); today.setHours(0, 0, 0, 0);
@@ -644,26 +678,30 @@ function getSectorTotals(clientId) {
   return totals;
 }
 
-/* Registra um pagamento. Se quitar o saldo todo, arquiva o extrato inteiro
+/* Registra um pagamento DENTRO de um grupo de contas ('geral' padrão).
+   Se quitar o saldo todo DO GRUPO, arquiva só os lançamentos do grupo
    como "conta fechada" e devolve a closure; se for parcial, devolve null. */
-function registerPayment(clientId, amountCents, method) {
-  var balance = getBalance(clientId);
+function registerPayment(clientId, amountCents, method, group) {
+  group = group || "geral";
+  var balance = getBalance(clientId, group);
   if (balance <= 0) return { payment: null, closure: null };
   var pay = Math.min(Math.round(amountCents), balance);
   if (pay <= 0) return { payment: null, closure: null };
   var payment = addEntry(clientId, "pagamento", {
     product: "Pagamento — " + method,
     method: method,
+    sector: group === "perfumaria" ? "Perfumaria" : null,
     amountCents: pay
   });
   if (pay >= balance) {
-    // Quitação total: arquiva todos os lançamentos em aberto (inclui este pagamento)
-    var open = getOpenEntries(clientId);
+    // Quitação total do grupo: arquiva os lançamentos em aberto DO GRUPO (inclui este pagamento)
+    var open = getOpenEntries(clientId, group);
     var totalCompras = 0;
     open.forEach(function (e) { if (e.type === "compra") totalCompras += e.amountCents; });
     var closure = {
       id: uid(),
       clientId: clientId,
+      group: group,
       closedAt: new Date().toISOString(),
       totalCents: totalCompras,
       paidCents: open.reduce(function (s, e) { return s + (e.type === "pagamento" ? e.amountCents : 0); }, 0),
@@ -683,6 +721,16 @@ function getClosures(clientId) {
   return DB.closures
     .filter(function (c) { return c.clientId === clientId; })
     .sort(function (a, b) { return a.closedAt < b.closedAt ? 1 : -1; });
+}
+
+/* Grupo de uma conta fechada: usa o campo gravado; nas antigas (sem o campo),
+   deriva do snapshot — todos os lançamentos Perfumaria → 'perfumaria', senão 'geral' */
+function closureGroup(closure) {
+  if (closure.group) return closure.group;
+  var allPerf = closure.entries.length > 0 && closure.entries.every(function (e) {
+    return groupOfSector(e.sector) === "perfumaria";
+  });
+  return allPerf ? "perfumaria" : "geral";
 }
 
 /* Produtos frequentes de um setor: histórico (mais usados primeiro) + lista-semente */
@@ -741,6 +789,7 @@ function importData(jsonText) {
 // ==================== UI LAYER ====================
 var $ = function (id) { return document.getElementById(id); };
 var currentClientId = null;
+var currentTab = "geral";
 var selectedSector = "Mercado";
 var selectedMethod = "Pix";
 var editEntryId = null;
@@ -772,6 +821,7 @@ function showScreen(name) {
 function goHome() { currentClientId = null; renderHome(); showScreen("screenHome"); }
 function openClient(clientId) {
   currentClientId = clientId;
+  currentTab = "geral";
   renderClient();
   showScreen("screenClient");
 }
@@ -824,6 +874,8 @@ function renderHome() {
   list.innerHTML = "";
   clients.forEach(function (c) {
     var balance = getBalance(c.id);
+    var balGeral = getBalance(c.id, "geral");
+    var balPerf = getBalance(c.id, "perfumaria");
     var over = isOverLimit(c);
     var days = getDaysOpen(c.id);
     var card = document.createElement("button");
@@ -832,7 +884,10 @@ function renderHome() {
     if (balance <= 0) {
       daysHtml = '<div class="cc-days ok">✅ Conta em dia</div>';
     } else {
-      daysHtml = '<div class="cc-days">📅 Conta aberta ' + (days === 0 ? "hoje" : (days === 1 ? "há 1 dia" : "há " + days + " dias")) + "</div>";
+      daysHtml = "";
+      if (balGeral > 0) daysHtml += '<div class="cc-days">🛒 Mercado/Adega: <b>' + fmtBRL(balGeral) + "</b></div>";
+      if (balPerf > 0) daysHtml += '<div class="cc-days">💄 Perfumaria: <b>' + fmtBRL(balPerf) + "</b></div>";
+      daysHtml += '<div class="cc-days">📅 Conta aberta ' + (days === 0 ? "hoje" : (days === 1 ? "há 1 dia" : "há " + days + " dias")) + "</div>";
     }
     var limitHtml = "";
     if (c.creditLimitCents) {
@@ -875,14 +930,18 @@ $("btnSaveClient").addEventListener("click", function () {
 function renderClient() {
   var c = getClient(currentClientId);
   if (!c) { goHome(); return; }
-  var balance = getBalance(c.id);
+  var balance = getBalance(c.id, currentTab);
   $("clientScreenName").textContent = c.name;
+  $("tabGeral").className = "tab-btn" + (currentTab === "geral" ? " active-geral" : "");
+  $("tabPerfumaria").className = "tab-btn" + (currentTab === "perfumaria" ? " active-perfumaria" : "");
+  $("clientBalanceLabel").textContent = "Total devedor — " + groupLabel(currentTab);
   $("clientBalance").textContent = fmtBRL(balance);
   $("clientBalance").classList.toggle("zero", balance <= 0);
+  $("clientBalance").style.color = (balance > 0 && currentTab === "perfumaria") ? "var(--perfumaria)" : "";
   var meta = [];
   if (c.phone) meta.push("📱 " + esc(c.phone));
   if (balance > 0) {
-    var days = getDaysOpen(c.id);
+    var days = getDaysOpen(c.id, currentTab);
     meta.push("📅 aberta " + (days === 0 ? "hoje" : (days === 1 ? "há 1 dia" : "há " + days + " dias")));
   } else {
     meta.push("✅ Conta em dia");
@@ -893,28 +952,50 @@ function renderClient() {
     ? '<span class="limit-badge" style="margin-top:10px;">⚠️ Limite de crédito estourado</span>' : "";
   $("btnCloseAccount").disabled = balance <= 0;
 
-  // Extrato em aberto
-  var entries = getOpenEntries(c.id);
+  // Extrato em aberto (só da aba ativa)
+  var entries = getOpenEntries(c.id, currentTab);
   var list = $("entryList");
   list.innerHTML = "";
   entries.forEach(function (e) { list.appendChild(entryElement(e)); });
   $("entryEmpty").style.display = entries.length === 0 ? "block" : "none";
 
-  // Contas fechadas
-  var closures = getClosures(c.id);
+  // Contas fechadas (só da aba ativa)
+  var closures = getClosures(c.id).filter(function (closure) { return closureGroup(closure) === currentTab; });
   var cl = $("closureList");
   cl.innerHTML = "";
   closures.forEach(function (closure) {
     var card = document.createElement("button");
     card.className = "closure-card";
     card.innerHTML = '<div class="c-title">✅ Conta fechada em ' + fmtDate(closure.closedAt) + "</div>" +
-      '<div class="c-sub">Total da conta: ' + fmtBRL(closure.totalCents) + " · Pago: " + fmtBRL(closure.paidCents) +
+      '<div class="c-sub">' + groupLabel(closureGroup(closure)) + " · Total da conta: " + fmtBRL(closure.totalCents) + " · Pago: " + fmtBRL(closure.paidCents) +
       " · " + closure.entries.length + " lançamentos — toque para ver</div>";
     card.addEventListener("click", function () { openClosureDetail(closure); });
     cl.appendChild(card);
   });
   $("closureEmpty").style.display = closures.length === 0 ? "block" : "none";
 }
+
+/* ---------- Abas de grupo (Mercado/Adega x Perfumaria) ---------- */
+$("tabGeral").addEventListener("click", function () { currentTab = "geral"; renderClient(); });
+$("tabPerfumaria").addEventListener("click", function () { currentTab = "perfumaria"; renderClient(); });
+
+/* ---------- Excluir cliente ---------- */
+$("btnDeleteClient").addEventListener("click", function () {
+  var c = getClient(currentClientId);
+  if (!c) return;
+  var total = getBalance(c.id); // total = soma dos dois grupos
+  var msg;
+  if (total > 0) {
+    msg = "Excluir " + c.name + "? Este cliente ainda tem " + fmtBRL(total) +
+      " em aberto no total (Mercado/Adega + Perfumaria). TODOS os lançamentos e contas fechadas serão apagados. Essa ação não pode ser desfeita.";
+  } else {
+    msg = "Excluir " + c.name + "? TODOS os lançamentos e contas fechadas deste cliente serão apagados. Essa ação não pode ser desfeita.";
+  }
+  askConfirm("Excluir cliente", msg, "Excluir", function () {
+    removeClient(currentClientId);
+    goHome();
+  });
+});
 
 function entryElement(e) {
   var div = document.createElement("div");
@@ -978,6 +1059,7 @@ $("btnSavePurchase").addEventListener("click", function () {
   if (!product) { alert("Digite o nome do produto."); return; }
   if (value <= 0) { alert("Digite o valor da compra."); return; }
   addEntry(currentClientId, "compra", { sector: selectedSector, product: product, amountCents: value });
+  currentTab = groupOfSector(selectedSector);
   closeModal("modalPurchase");
   renderClient();
 });
@@ -992,7 +1074,7 @@ function renderMethodPicker(pickerEl, current, onPick) {
 }
 function updatePayHint() {
   var c = getClient(currentClientId);
-  var balance = getBalance(c.id);
+  var balance = getBalance(c.id, currentTab);
   var v = getMoneyInput($("fPayValue"));
   var hint = "";
   if (v > 0 && v < balance) hint = "Abatimento parcial: vão restar " + fmtBRL(balance - v) + " em aberto.";
@@ -1001,7 +1083,7 @@ function updatePayHint() {
 }
 $("btnCloseAccount").addEventListener("click", function () {
   var c = getClient(currentClientId);
-  var balance = getBalance(c.id);
+  var balance = getBalance(c.id, currentTab);
   if (balance <= 0) return;
   selectedMethod = "Pix";
   $("payBalanceInfo").textContent = fmtBRL(balance);
@@ -1017,18 +1099,18 @@ $("btnCloseAccount").addEventListener("click", function () {
 $("fPayValue").addEventListener("input", updatePayHint);
 $("btnConfirmPay").addEventListener("click", function () {
   var c = getClient(currentClientId);
-  var balance = getBalance(c.id);
+  var balance = getBalance(c.id, currentTab);
   var v = getMoneyInput($("fPayValue"));
   if (v <= 0) { alert("Digite o valor do pagamento."); return; }
   if (v > balance) { alert("O valor é maior que o saldo devedor (" + fmtBRL(balance) + "). Ajuste para o valor do saldo."); return; }
   var full = v >= balance;
   askConfirm(full ? "Quitar a conta toda?" : "Registrar abatimento?",
     full
-      ? c.name + " vai pagar " + fmtBRL(v) + " via " + selectedMethod + ". A conta será zerada e o extrato arquivado."
-      : c.name + " vai pagar " + fmtBRL(v) + " via " + selectedMethod + ". Vão restar " + fmtBRL(balance - v) + " em aberto.",
+      ? c.name + " vai pagar " + fmtBRL(v) + " via " + selectedMethod + ". A conta de " + groupLabel(currentTab) + " será zerada e o extrato arquivado."
+      : c.name + " vai pagar " + fmtBRL(v) + " via " + selectedMethod + ". Vão restar " + fmtBRL(balance - v) + " em aberto (" + groupLabel(currentTab) + ").",
     "Confirmar pagamento",
     function () {
-      registerPayment(currentClientId, v, selectedMethod);
+      registerPayment(currentClientId, v, selectedMethod, currentTab);
       closeModal("modalPay");
       renderClient();
     });
@@ -1100,26 +1182,26 @@ $("btnWhats").addEventListener("click", function () {
   var c = getClient(currentClientId);
   var phone = normalizePhoneBR(c.phone);
   if (!phone) { alert("Este cliente não tem telefone cadastrado. Edite o cadastro para enviar pelo WhatsApp."); return; }
-  var balance = getBalance(c.id);
-  if (balance <= 0) { alert("A conta deste cliente está em dia — nada a cobrar. 😊"); return; }
+  var balance = getBalance(c.id, currentTab);
+  if (balance <= 0) { alert("A conta de " + groupLabel(currentTab) + " deste cliente está em dia — nada a cobrar. 😊"); return; }
   if (configMissing()) {
     alert("⚠️ Atenção: o nome da loja e/ou a chave Pix ainda não estão configurados (engrenagem na tela inicial). A mensagem vai sem essas informações.");
   }
   var totals = getSectorTotals(c.id);
   var lines = [];
   lines.push("Olá, " + c.name + "! Tudo bem? 😊");
-  lines.push("Segue o resumo da sua conta aqui na " + storeName() + ":");
+  lines.push("Segue o resumo da sua conta (" + groupLabel(currentTab) + ") aqui na " + storeName() + ":");
   lines.push("");
   SECTORS.forEach(function (s) {
-    if (totals[s] > 0) lines.push("• " + s + ": " + fmtBRL(totals[s]));
+    if (groupOfSector(s) === currentTab && totals[s] > 0) lines.push("• " + s + ": " + fmtBRL(totals[s]));
   });
-  var pays = getOpenEntries(c.id).filter(function (e) { return e.type === "pagamento"; });
+  var pays = getOpenEntries(c.id, currentTab).filter(function (e) { return e.type === "pagamento"; });
   if (pays.length) {
     var paidTotal = pays.reduce(function (sum, e) { return sum + e.amountCents; }, 0);
     lines.push("• Pagamentos já feitos: − " + fmtBRL(paidTotal));
   }
   lines.push("");
-  lines.push("💰 *Total em aberto: " + fmtBRL(balance) + "*");
+  lines.push("💰 *Total em aberto — " + groupLabel(currentTab) + ": " + fmtBRL(balance) + "*");
   if (pixKey()) {
     lines.push("");
     lines.push("Para pagar, nossa chave Pix é: " + pixKey());
@@ -1133,13 +1215,13 @@ $("btnWhats").addEventListener("click", function () {
 /* ---------- PDF (impressão) ---------- */
 $("btnPdf").addEventListener("click", function () {
   var c = getClient(currentClientId);
-  var balance = getBalance(c.id);
-  var entries = getOpenEntries(c.id).slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+  var balance = getBalance(c.id, currentTab);
+  var entries = getOpenEntries(c.id, currentTab).slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
   var compras = entries.filter(function (e) { return e.type === "compra"; });
   var pays = entries.filter(function (e) { return e.type === "pagamento"; });
   var html = "";
   html += "<h1>" + esc(storeName()) + "</h1>";
-  html += '<div class="p-meta">Comprovante de conta (fiado)<br>Gerado em ' + fmtDateTime(new Date().toISOString()) + "</div>";
+  html += '<div class="p-meta">Comprovante de conta (fiado) — ' + groupLabel(currentTab) + '<br>Gerado em ' + fmtDateTime(new Date().toISOString()) + "</div>";
   html += "<h2>Cliente</h2>";
   html += '<div class="p-meta"><b>' + esc(c.name) + "</b>" + (c.phone ? "<br>Telefone: " + esc(c.phone) : "") + "</div>";
   SECTORS.forEach(function (s) {
