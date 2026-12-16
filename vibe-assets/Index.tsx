@@ -84,41 +84,62 @@ function LivingBackground() {
 
 /* ---------- seção do copo: lata real despejando no copo real ---------- */
 function PourOnScroll() {
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLElement>(null);
   const [p, setP] = useState(0);
   useEffect(() => {
-    const onScroll = () => {
-      const el = ref.current; if (!el) return;
-      const r = el.getBoundingClientRect();
-      const total = el.offsetHeight - window.innerHeight;
-      setP(Math.min(1, Math.max(0, -r.top / Math.max(1, total))));
+    const el = ref.current; if (!el) return;
+    let raf = 0;
+    let start = 0;
+    const ease = (t: number) => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    // Linha do tempo automática (ciclo de 8,2s): pausa inicial, lata vira e
+    // despeja em ~4,2s, copo cheio em pausa, volta suave e repete.
+    const tick = (now: number) => {
+      if (!start) start = now;
+      const t = (now - start) % 8200;
+      let v = 0;
+      if (t < 400) v = 0;
+      else if (t < 4600) v = ease((t - 400) / 4200);
+      else if (t < 6800) v = 1;
+      else if (t < 8000) v = 1 - ease((t - 6800) / 1200);
+      else v = 0;
+      setP(v);
+      raf = requestAnimationFrame(tick);
     };
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    const stop = () => { cancelAnimationFrame(raf); raf = 0; start = 0; setP(0); };
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting && !raf) raf = requestAnimationFrame(tick);
+          else if (!e.isIntersecting && raf) stop();
+        }
+      },
+      { threshold: 0.35 }
+    );
+    io.observe(el);
+    return () => { io.disconnect(); cancelAnimationFrame(raf); };
   }, []);
   const tilt = -6 - p * 60;
   const fill = Math.round(p * 82);
   const pouring = p > 0.05 && p < 0.98;
   return (
-    <section ref={ref} style={{ height: "190vh", position: "relative" }}>
-      <div style={{ position: "sticky", top: 0, height: "100svh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", overflow: "hidden", padding: "12px 16px" }}>
+    <section ref={ref} style={{ height: "100svh", position: "relative" }}>
+      <div style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", overflow: "hidden", padding: "12px 16px" }}>
         <h2 style={{ color: "#fff", fontSize: "clamp(32px,7.5vw,62px)", fontWeight: 900, letterSpacing: -1.5, textAlign: "center", margin: "0 0 4px", lineHeight: 1 }}>
           Serve gelada. <span style={{ color: NEON, textShadow: `0 0 28px ${NEON}` }}>Sempre.</span>
         </h2>
-        <p style={{ color: "#cfe8c8", margin: "0 0 8px", fontWeight: 700, fontSize: 17 }}>Rola a página. A V!be cai no copo.</p>
+        <p style={{ color: "#cfe8c8", margin: "0 0 8px", fontWeight: 700, fontSize: 17 }}>Olha ela caindo no copo.</p>
         <div style={{ position: "relative", width: "min(94vw,450px)", height: "min(64svh,560px)" }}>
           <img src="https://raw.githubusercontent.com/herbert-campos/caderneta-fiado/main/vibe-assets/vibe-lata-real.jpg" alt="Lata V!be ZERO gelada" style={{
             position: "absolute", left: "0%", top: 0, height: "74%", zIndex: 3, borderRadius: 18,
             transform: `rotate(${tilt}deg)`, transformOrigin: "84% 10%",
-            transition: "transform .1s linear", filter: `drop-shadow(0 0 30px ${NEON}66)`,
+            filter: `drop-shadow(0 0 30px ${NEON}66)`,
           }} />
           {pouring && (
             <>
               <div style={{
                 position: "absolute", left: "55.5%", top: "15%", width: 9, height: `${54 - fill * 0.34}%`, zIndex: 2,
                 background: "linear-gradient(90deg,rgba(141,255,58,.25),#8dff3a 35%,#eaffb0 50%,#39ff14 70%,rgba(57,255,20,.25))",
-                borderRadius: 8, boxShadow: `0 0 26px ${NEON},0 0 60px ${NEON}88`, transition: "height .1s linear",
+                borderRadius: 8, boxShadow: `0 0 26px ${NEON},0 0 60px ${NEON}88`,
               }} />
               {[...Array(10)].map((_, i) => (
                 <span key={i} style={{
@@ -135,7 +156,7 @@ function PourOnScroll() {
             <div style={{
               position: "absolute", left: "7%", right: "7%", bottom: "4%", height: `${fill * 0.86}%`,
               background: "linear-gradient(180deg,rgba(215,255,140,.9),rgba(57,255,20,.78) 45%,rgba(16,140,0,.9))",
-              mixBlendMode: "screen", borderRadius: "0 0 18px 18px", transition: "height .1s linear", overflow: "hidden",
+              mixBlendMode: "screen", borderRadius: "0 0 18px 18px", overflow: "hidden",
             }}>
               {[...Array(18)].map((_, i) => (
                 <span key={i} style={{
@@ -148,7 +169,7 @@ function PourOnScroll() {
           </div>
         </div>
         <p style={{ color: NEON, fontWeight: 900, fontSize: 21, margin: "10px 0 0", textShadow: `0 0 18px ${NEON}88` }}>
-          {fill >= 80 ? "Pronto. Agora é só virar. ⚡" : p < 0.05 ? "Segura a lata… vai começar." : `${Math.round(p * 100)}% da sua V!be`}
+          {fill >= 80 ? "Pronto. Agora é só virar. ⚡" : p < 0.05 ? "A V!be tá caindo no copo…" : `${Math.round(p * 100)}% da sua V!be`}
         </p>
       </div>
     </section>
