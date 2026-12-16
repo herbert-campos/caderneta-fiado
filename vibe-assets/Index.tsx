@@ -22,13 +22,13 @@ const flavors = [
 /* ---------- fundo vivo: gradientes neon + bolhas + grade que reage ---------- */
 function LivingBackground() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [hue, setHue] = useState(105);
+  const [hue, setHue] = useState(110);
   const [glow, setGlow] = useState({ x: 50, y: 30 });
   useEffect(() => {
     const onScroll = () => {
       const h = document.body.scrollHeight - window.innerHeight;
       const p = h > 0 ? window.scrollY / h : 0;
-      setHue(105 + p * 235); // verde -> ciano -> roxo -> rosa conforme rola
+      setHue(95 + p * 40); // só tons de verde conforme rola (identidade Vibe, sem roxo)
     };
     const onMove = (e: PointerEvent) =>
       setGlow({ x: (e.clientX / window.innerWidth) * 100, y: (e.clientY / window.innerHeight) * 100 });
@@ -68,9 +68,9 @@ function LivingBackground() {
   return (
     <div aria-hidden style={{ position: "fixed", inset: 0, zIndex: 0, overflow: "hidden", pointerEvents: "none",
       background: `radial-gradient(1100px 700px at ${glow.x}% ${glow.y}%, hsla(${hue},100%,55%,.30), transparent 60%),
-        radial-gradient(900px 650px at 85% 90%, hsla(${(hue + 90) % 360},100%,55%,.24), transparent 62%),
-        radial-gradient(800px 600px at 8% 78%, hsla(${(hue + 180) % 360},100%,50%,.18), transparent 60%),
-        linear-gradient(165deg,#04140a 0%,#02140f 34%,#07051c 68%,#12041a 100%)`,
+        radial-gradient(900px 650px at 85% 90%, hsla(${hue + 18},100%,45%,.22), transparent 62%),
+        radial-gradient(800px 600px at 8% 78%, hsla(${hue - 12},100%,40%,.16), transparent 60%),
+        linear-gradient(165deg,#031007 0%,#010a04 34%,#000000 68%,#020d05 100%)`,
       transition: "background .35s linear" }}>
       <div style={{ position: "absolute", inset: 0,
         backgroundImage: "linear-gradient(rgba(120,255,120,.055) 1px,transparent 1px),linear-gradient(90deg,rgba(120,255,120,.055) 1px,transparent 1px)",
